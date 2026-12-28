@@ -1,0 +1,405 @@
+package store
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Memova-ai/memova-lan-bridge/internal/protocol"
+	_ "modernc.org/sqlite"
+)
+
+type SyncMeta struct {
+	DeviceID    string `json:"device_id,omitempty"`
+	DeviceName  string `json:"device_name,omitempty"`
+	Scope       string `json:"scope,omitempty"`
+	SnapshotID  string `json:"snapshot_id,omitempty"`
+	SnapshotAt  string `json:"snapshot_at,omitempty"`
+	SyncedAt    string `json:"synced_at,omitempty"`
+	RecordCount int    `json:"record_count"`
+	AssetCount  int    `json:"asset_count"`
+}
+
+type AssetStatus struct {
+	protocol.Asset
+	Downloaded bool   `json:"downloaded"`
+	LocalPath  string `json:"local_path,omitempty"`
+}
+
+type Store struct {
+	db      *sql.DB
+	rootDir string
+}
+
+func Open(rootDir string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Join(rootDir, "assets"), 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(rootDir, "staging"), 0o700); err != nil {
+		return nil, err
+	}
+	dbPath := filepath.Join(rootDir, "library.sqlite")
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{db: db, rootDir: rootDir}
+	if err := s.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) RootDir() string { return s.rootDir }
+func (s *Store) AssetsDir() string { return filepath.Join(s.rootDir, "assets") }
+func (s *Store) StagingDir() string { return filepath.Join(s.rootDir, "staging") }
+
+func (s *Store) migrate() error {
+	schema := `
+CREATE TABLE IF NOT EXISTS sync_meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS records (
+	id TEXT PRIMARY KEY,
+	kind TEXT NOT NULL,
+	archive_day TEXT NOT NULL,
+	title TEXT NOT NULL,
+	created_at TEXT,
+	time_zone TEXT,
+	body_text TEXT NOT NULL,
+	payload_json TEXT NOT NULL,
+	content_hash TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_records_day ON records(archive_day);
+CREATE INDEX IF NOT EXISTS idx_records_kind ON records(kind);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
+	id UNINDEXED,
+	kind,
+	archive_day,
+	title,
+	body_text,
+	tokenize = 'unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS assets (
+	asset_id TEXT PRIMARY KEY,
+	recording_id TEXT NOT NULL,
+	recording_kind TEXT NOT NULL,
+	archive_day TEXT NOT NULL,
+	part_index INTEGER NOT NULL,
+	part_count INTEGER NOT NULL,
+	filename TEXT NOT NULL,
+	mime_type TEXT NOT NULL,
+	size_bytes INTEGER NOT NULL,
+	sha256 TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS downloaded_assets (
+	asset_id TEXT PRIMARY KEY,
+	local_path TEXT NOT NULL,
+	sha256 TEXT NOT NULL,
+	downloaded_at TEXT NOT NULL
+);
+`
+	_, err := s.db.Exec(schema)
+	return err
+}
+
+func (s *Store) CommitSnapshot(meta SyncMeta, records []protocol.Record, assets []protocol.Asset, replaceAssets bool) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`DELETE FROM records`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM records_fts`); err != nil {
+		return err
+	}
+
+	recStmt, err := tx.Prepare(`INSERT INTO records (id, kind, archive_day, title, created_at, time_zone, body_text, payload_json, content_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer recStmt.Close()
+
+	ftsStmt, err := tx.Prepare(`INSERT INTO records_fts (id, kind, archive_day, title, body_text) VALUES (?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer ftsStmt.Close()
+
+	for _, r := range records {
+		if _, err := recStmt.Exec(r.ID, r.Kind, r.ArchiveDay, r.Title, r.CreatedAt, r.TimeZone, r.BodyText, r.PayloadJSON, r.ContentHash); err != nil {
+			return err
+		}
+		if _, err := ftsStmt.Exec(r.ID, r.Kind, r.ArchiveDay, r.Title, r.BodyText); err != nil {
+			return err
+		}
+	}
+
+	if replaceAssets {
+		if _, err := tx.Exec(`DELETE FROM assets`); err != nil {
+			return err
+		}
+		assetStmt, err := tx.Prepare(`INSERT INTO assets (asset_id, recording_id, recording_kind, archive_day, part_index, part_count, filename, mime_type, size_bytes, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer assetStmt.Close()
+		for _, a := range assets {
+			if _, err := assetStmt.Exec(a.AssetID, a.RecordingID, a.RecordingKind, a.ArchiveDay, a.PartIndex, a.PartCount, a.Filename, a.MimeType, a.SizeBytes, a.SHA256); err != nil {
+				return err
+			}
+		}
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	metaPairs := map[string]string{
+		"device_id":   meta.DeviceID,
+		"device_name": meta.DeviceName,
+		"scope":       meta.Scope,
+		"snapshot_id": meta.SnapshotID,
+		"snapshot_at": meta.SnapshotAt,
+		"synced_at":   now,
+	}
+	for k, v := range metaPairs {
+		if _, err := tx.Exec(`INSERT INTO sync_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+func (s *Store) Meta() (SyncMeta, error) {
+	var m SyncMeta
+	rows, err := s.db.Query(`SELECT key, value FROM sync_meta`)
+	if err != nil {
+		return m, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return m, err
+		}
+		switch k {
+		case "device_id":
+			m.DeviceID = v
+		case "device_name":
+			m.DeviceName = v
+		case "scope":
+			m.Scope = v
+		case "snapshot_id":
+			m.SnapshotID = v
+		case "snapshot_at":
+			m.SnapshotAt = v
+		case "synced_at":
+			m.SyncedAt = v
+		}
+	}
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM records`).Scan(&m.RecordCount)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets`).Scan(&m.AssetCount)
+	return m, nil
+}
+
+func (s *Store) Search(query, kind, day string, limit int) ([]protocol.Record, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 20
+	}
+	trimmed := strings.TrimSpace(query)
+	var args []any
+	var where []string
+
+	var sqlQuery string
+	if trimmed != "" {
+		// Combine FTS5 match OR substring fallback so CJK partial queries always work reliably.
+		like := "%" + trimmed + "%"
+		sqlQuery = `SELECT r.id, r.kind, r.archive_day, r.title, r.created_at, r.time_zone, r.body_text, r.payload_json, r.content_hash
+		            FROM records r
+		            WHERE (r.title LIKE ? OR r.body_text LIKE ? OR r.id IN (SELECT id FROM records_fts WHERE records_fts MATCH ?))`
+		args = append(args, like, like, ftsEscape(trimmed))
+	} else {
+		sqlQuery = `SELECT r.id, r.kind, r.archive_day, r.title, r.created_at, r.time_zone, r.body_text, r.payload_json, r.content_hash
+		            FROM records r WHERE 1=1`
+	}
+	if kind != "" {
+		where = append(where, "r.kind = ?")
+		args = append(args, kind)
+	}
+	if day != "" {
+		where = append(where, "r.archive_day = ?")
+		args = append(args, day)
+	}
+	if len(where) > 0 {
+		sqlQuery += " AND " + strings.Join(where, " AND ")
+	}
+	sqlQuery += " ORDER BY r.archive_day DESC, r.created_at DESC, r.id ASC LIMIT ?"
+	args = append(args, limit)
+
+	rows, err := s.db.Query(sqlQuery, args...)
+	if err != nil {
+		// Fallback to pure LIKE query if FTS syntax choked on punctuation
+		if trimmed != "" {
+			return s.searchLikeOnly(trimmed, kind, day, limit)
+		}
+		return nil, err
+	}
+	defer rows.Close()
+	return scanRecords(rows)
+}
+
+func (s *Store) searchLikeOnly(query, kind, day string, limit int) ([]protocol.Record, error) {
+	like := "%" + query + "%"
+	sqlQuery := `SELECT r.id, r.kind, r.archive_day, r.title, r.created_at, r.time_zone, r.body_text, r.payload_json, r.content_hash
+	             FROM records r WHERE (r.title LIKE ? OR r.body_text LIKE ?)`
+	args := []any{like, like}
+	if kind != "" {
+		sqlQuery += " AND r.kind = ?"
+		args = append(args, kind)
+	}
+	if day != "" {
+		sqlQuery += " AND r.archive_day = ?"
+		args = append(args, day)
+	}
+	sqlQuery += " ORDER BY r.archive_day DESC, r.created_at DESC, r.id ASC LIMIT ?"
+	args = append(args, limit)
+	rows, err := s.db.Query(sqlQuery, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanRecords(rows)
+}
+
+func (s *Store) ReadRecord(id string) (*protocol.Record, error) {
+	row := s.db.QueryRow(`SELECT id, kind, archive_day, title, created_at, time_zone, body_text, payload_json, content_hash FROM records WHERE id = ?`, id)
+	var r protocol.Record
+	var created, tz sql.NullString
+	if err := row.Scan(&r.ID, &r.Kind, &r.ArchiveDay, &r.Title, &created, &tz, &r.BodyText, &r.PayloadJSON, &r.ContentHash); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if created.Valid {
+		r.CreatedAt = &created.String
+	}
+	if tz.Valid {
+		r.TimeZone = &tz.String
+	}
+	return &r, nil
+}
+
+func (s *Store) ListAssets(recordingID string, limit int) ([]AssetStatus, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := `SELECT a.asset_id, a.recording_id, a.recording_kind, a.archive_day, a.part_index, a.part_count, a.filename, a.mime_type, a.size_bytes, a.sha256, d.local_path
+	      FROM assets a
+	      LEFT JOIN downloaded_assets d ON d.asset_id = a.asset_id`
+	var args []any
+	if recordingID != "" {
+		q += ` WHERE a.recording_id = ?`
+		args = append(args, recordingID)
+	}
+	q += ` ORDER BY a.archive_day DESC, a.recording_id ASC, a.part_index ASC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []AssetStatus
+	for rows.Next() {
+		var a AssetStatus
+		var localPath sql.NullString
+		if err := rows.Scan(&a.AssetID, &a.RecordingID, &a.RecordingKind, &a.ArchiveDay, &a.PartIndex, &a.PartCount, &a.Filename, &a.MimeType, &a.SizeBytes, &a.SHA256, &localPath); err != nil {
+			return nil, err
+		}
+		if localPath.Valid {
+			if _, err := os.Stat(localPath.String); err == nil {
+				a.Downloaded = true
+				a.LocalPath = localPath.String
+			}
+		}
+		list = append(list, a)
+	}
+	return list, nil
+}
+
+func (s *Store) GetAsset(assetID string) (*AssetStatus, error) {
+	row := s.db.QueryRow(`SELECT a.asset_id, a.recording_id, a.recording_kind, a.archive_day, a.part_index, a.part_count, a.filename, a.mime_type, a.size_bytes, a.sha256, d.local_path
+	      FROM assets a LEFT JOIN downloaded_assets d ON d.asset_id = a.asset_id WHERE a.asset_id = ?`, assetID)
+	var a AssetStatus
+	var localPath sql.NullString
+	if err := row.Scan(&a.AssetID, &a.RecordingID, &a.RecordingKind, &a.ArchiveDay, &a.PartIndex, &a.PartCount, &a.Filename, &a.MimeType, &a.SizeBytes, &a.SHA256, &localPath); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if localPath.Valid {
+		if _, err := os.Stat(localPath.String); err == nil {
+			a.Downloaded = true
+			a.LocalPath = localPath.String
+		}
+	}
+	return &a, nil
+}
+
+func (s *Store) MarkAssetDownloaded(assetID, localPath, sha256Hex string) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := s.db.Exec(`INSERT INTO downloaded_assets (asset_id, local_path, sha256, downloaded_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(asset_id) DO UPDATE SET local_path=excluded.local_path, sha256=excluded.sha256, downloaded_at=excluded.downloaded_at`,
+		assetID, localPath, sha256Hex, now)
+	return err
+}
+
+func scanRecords(rows *sql.Rows) ([]protocol.Record, error) {
+	var out []protocol.Record
+	for rows.Next() {
+		var r protocol.Record
+		var created, tz sql.NullString
+		if err := rows.Scan(&r.ID, &r.Kind, &r.ArchiveDay, &r.Title, &created, &tz, &r.BodyText, &r.PayloadJSON, &r.ContentHash); err != nil {
+			return nil, err
+		}
+		if created.Valid {
+			r.CreatedAt = &created.String
+		}
+		if tz.Valid {
+			r.TimeZone = &tz.String
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func ftsEscape(raw string) string {
+	fields := strings.Fields(raw)
+	if len(fields) == 0 {
+		return ""
+	}
+	var quoted []string
+	for _, f := range fields {
+		escaped := strings.ReplaceAll(f, `"`, `""`)
+		quoted = append(quoted, fmt.Sprintf(`"%s"`, escaped))
+	}
+	return strings.Join(quoted, " AND ")
+}
