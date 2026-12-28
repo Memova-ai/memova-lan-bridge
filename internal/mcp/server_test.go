@@ -19,7 +19,7 @@ func TestMCPStdioInitializeListAndSearch(t *testing.T) {
 
 	_ = s.CommitSnapshot(store.SyncMeta{DeviceID: "d1", DeviceName: "iPhone", Scope: "text_audio", SnapshotID: "s1", SnapshotAt: "2026-12-28T01:00:00Z"},
 		[]protocol.Record{{ID: "tr:1", Kind: "meeting_transcript", ArchiveDay: "2026-12-28", Title: "Launch Plan", BodyText: "Wi-Fi sync MVP ready", PayloadJSON: "{}", ContentHash: "c1"}},
-		nil, true)
+		nil)
 
 	input := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,

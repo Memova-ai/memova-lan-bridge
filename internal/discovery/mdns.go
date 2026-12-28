@@ -2,7 +2,11 @@ package discovery
 
 import (
 	"context"
+	"fmt"
+	"net"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Memova-ai/memova-lan-bridge/internal/keystore"
@@ -10,11 +14,29 @@ import (
 	"github.com/grandcat/zeroconf"
 )
 
-// ResolveEndpoint returns an explicit host/port if provided, otherwise tries mDNS
-// to track ephemeral listener ports across app restarts, falling back to last known address.
-func ResolveEndpoint(explicitHost string, explicitPort int, cred keystore.Credential) (host string, port int, updated bool) {
+type Endpoint struct {
+	Host string
+	Port int
+}
+
+// ResolveCandidates returns explicit override if provided, otherwise matching mDNS endpoints
+// (preserving stale vs new ports) followed by the last persisted endpoint.
+func ResolveCandidates(explicitHost string, explicitPort int, cred keystore.Credential) []Endpoint {
 	if explicitHost != "" && explicitPort > 0 {
-		return explicitHost, explicitPort, false
+		return []Endpoint{{Host: explicitHost, Port: explicitPort}}
+	}
+	var out []Endpoint
+	seen := map[string]bool{}
+	add := func(h string, p int) {
+		if h == "" || p <= 0 {
+			return
+		}
+		key := net.JoinHostPort(h, strconv.Itoa(p))
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, Endpoint{Host: h, Port: p})
 	}
 	if svcs, err := Discover(2 * time.Second); err == nil {
 		for _, svc := range svcs {
@@ -29,8 +51,7 @@ func ResolveEndpoint(explicitHost string, explicitPort int, cred keystore.Creden
 				if explicitPort > 0 {
 					p = explicitPort
 				}
-				changed := h != cred.LastHost || p != cred.LastPort
-				return h, p, changed
+				add(h, p)
 			}
 		}
 	}
@@ -42,7 +63,57 @@ func ResolveEndpoint(explicitHost string, explicitPort int, cred keystore.Creden
 	if p == 0 {
 		p = cred.LastPort
 	}
-	return h, p, false
+	add(h, p)
+	return out
+}
+
+// PickReachableEndpoint probes candidates concurrently with a short TCP dial timeout
+// and returns the highest-priority reachable endpoint.
+func PickReachableEndpoint(candidates []Endpoint, timeout time.Duration) (Endpoint, bool) {
+	if len(candidates) == 0 {
+		return Endpoint{}, false
+	}
+	if len(candidates) == 1 {
+		return candidates[0], true
+	}
+	if timeout <= 0 {
+		timeout = 1500 * time.Millisecond
+	}
+	reachable := make([]bool, len(candidates))
+	var wg sync.WaitGroup
+	for i, ep := range candidates {
+		wg.Add(1)
+		go func(idx int, e Endpoint) {
+			defer wg.Done()
+			conn, err := net.DialTimeout("tcp", net.JoinHostPort(e.Host, strconv.Itoa(e.Port)), timeout)
+			if err == nil {
+				_ = conn.Close()
+				reachable[idx] = true
+			}
+		}(i, ep)
+	}
+	wg.Wait()
+	for i, ok := range reachable {
+		if ok {
+			return candidates[i], true
+		}
+	}
+	return candidates[0], false
+}
+
+// ResolveEndpoint returns an explicit host/port if provided, otherwise tries mDNS
+// candidates with a fast TCP reachability probe to skip stale ephemeral ports after restarts.
+func ResolveEndpoint(explicitHost string, explicitPort int, cred keystore.Credential) (host string, port int, updated bool) {
+	if explicitHost != "" && explicitPort > 0 {
+		return explicitHost, explicitPort, false
+	}
+	candidates := ResolveCandidates(explicitHost, explicitPort, cred)
+	if len(candidates) == 0 {
+		return cred.LastHost, cred.LastPort, false
+	}
+	chosen, _ := PickReachableEndpoint(candidates, 1500*time.Millisecond)
+	changed := chosen.Host != cred.LastHost || chosen.Port != cred.LastPort
+	return chosen.Host, chosen.Port, changed
 }
 
 type Service struct {
@@ -70,11 +141,6 @@ func Discover(timeout time.Duration) ([]Service, error) {
 		defer close(done)
 		seen := map[string]bool{}
 		for entry := range entries {
-			key := entry.Instance + ":" + entry.HostName
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
 			txt := parseTXT(entry.Text)
 			var addrs []string
 			for _, ip := range entry.AddrIPv4 {
@@ -87,6 +153,11 @@ func Discover(timeout time.Duration) ([]Service, error) {
 			if len(entry.AddrIPv4) > 0 {
 				host = entry.AddrIPv4[0].String()
 			}
+			key := fmt.Sprintf("%s:%d", host, entry.Port)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			results = append(results, Service{
 				Instance:   entry.Instance,
 				Host:       host,

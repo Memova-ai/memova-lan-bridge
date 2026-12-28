@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS downloaded_assets (
 	return err
 }
 
-func (s *Store) CommitSnapshot(meta SyncMeta, records []protocol.Record, assets []protocol.Asset, replaceAssets bool) error {
+func (s *Store) CommitSnapshot(meta SyncMeta, records []protocol.Record, assets []protocol.Asset) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -152,7 +152,7 @@ func (s *Store) CommitSnapshot(meta SyncMeta, records []protocol.Record, assets 
 		}
 	}
 
-	if replaceAssets {
+	if meta.Scope == protocol.ScopeAll {
 		if _, err := tx.Exec(`DELETE FROM assets`); err != nil {
 			return err
 		}
@@ -165,6 +165,30 @@ func (s *Store) CommitSnapshot(meta SyncMeta, records []protocol.Record, assets 
 			if _, err := assetStmt.Exec(a.AssetID, a.RecordingID, a.RecordingKind, a.ArchiveDay, a.PartIndex, a.PartCount, a.Filename, a.MimeType, a.SizeBytes, a.SHA256); err != nil {
 				return err
 			}
+		}
+	} else {
+		// Downgraded to text-only: remove stale undownloaded manifest rows, keep only files physically present offline.
+		dlRows, err := tx.Query(`SELECT asset_id, local_path FROM downloaded_assets`)
+		if err != nil {
+			return err
+		}
+		var staleIDs []string
+		for dlRows.Next() {
+			var aid, lp string
+			if err := dlRows.Scan(&aid, &lp); err == nil {
+				if _, statErr := os.Stat(lp); statErr != nil {
+					staleIDs = append(staleIDs, aid)
+				}
+			}
+		}
+		_ = dlRows.Close()
+		for _, aid := range staleIDs {
+			if _, err := tx.Exec(`DELETE FROM downloaded_assets WHERE asset_id = ?`, aid); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`DELETE FROM assets WHERE asset_id NOT IN (SELECT asset_id FROM downloaded_assets)`); err != nil {
+			return err
 		}
 	}
 
@@ -310,7 +334,7 @@ func (s *Store) ListAssets(recordingID string, limit int) ([]AssetStatus, error)
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	q := `SELECT a.asset_id, a.recording_id, a.recording_kind, a.archive_day, a.part_index, a.part_count, a.filename, a.mime_type, a.size_bytes, a.sha256, d.local_path
+	q := `SELECT a.asset_id, a.recording_id, a.recording_kind, a.archive_day, a.part_index, a.part_count, a.filename, a.mime_type, a.size_bytes, COALESCE(NULLIF(d.sha256, ''), a.sha256), d.local_path
 	      FROM assets a
 	      LEFT JOIN downloaded_assets d ON d.asset_id = a.asset_id`
 	var args []any
@@ -345,7 +369,7 @@ func (s *Store) ListAssets(recordingID string, limit int) ([]AssetStatus, error)
 }
 
 func (s *Store) GetAsset(assetID string) (*AssetStatus, error) {
-	row := s.db.QueryRow(`SELECT a.asset_id, a.recording_id, a.recording_kind, a.archive_day, a.part_index, a.part_count, a.filename, a.mime_type, a.size_bytes, a.sha256, d.local_path
+	row := s.db.QueryRow(`SELECT a.asset_id, a.recording_id, a.recording_kind, a.archive_day, a.part_index, a.part_count, a.filename, a.mime_type, a.size_bytes, COALESCE(NULLIF(d.sha256, ''), a.sha256), d.local_path
 	      FROM assets a LEFT JOIN downloaded_assets d ON d.asset_id = a.asset_id WHERE a.asset_id = ?`, assetID)
 	var a AssetStatus
 	var localPath sql.NullString
@@ -366,10 +390,21 @@ func (s *Store) GetAsset(assetID string) (*AssetStatus, error) {
 
 func (s *Store) MarkAssetDownloaded(assetID, localPath, sha256Hex string) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := s.db.Exec(`INSERT INTO downloaded_assets (asset_id, local_path, sha256, downloaded_at) VALUES (?, ?, ?, ?)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`INSERT INTO downloaded_assets (asset_id, local_path, sha256, downloaded_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT(asset_id) DO UPDATE SET local_path=excluded.local_path, sha256=excluded.sha256, downloaded_at=excluded.downloaded_at`,
-		assetID, localPath, sha256Hex, now)
-	return err
+		assetID, localPath, sha256Hex, now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE assets SET sha256 = ? WHERE asset_id = ? AND (sha256 = '' OR sha256 != ?)`,
+		sha256Hex, assetID, sha256Hex); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func scanRecords(rows *sql.Rows) ([]protocol.Record, error) {

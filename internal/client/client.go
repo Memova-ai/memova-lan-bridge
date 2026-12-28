@@ -92,7 +92,12 @@ func (c *Client) httpClient(captureOnly bool, timeout time.Duration) *http.Clien
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
-			TLSClientConfig: tlsCfg,
+			DialContext: (&net.Dialer{
+				Timeout:   4 * time.Second,
+				KeepAlive: 15 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout: 5 * time.Second,
+			TLSClientConfig:     tlsCfg,
 		},
 	}
 }
@@ -247,9 +252,7 @@ func (c *Client) SyncToStore(s *store.Store, progress func(string)) (store.SyncM
 	}
 
 	var assets []protocol.Asset
-	replaceAssets := false
 	if snap.Scope == protocol.ScopeAll {
-		replaceAssets = true
 		cursor = ""
 		for {
 			path := fmt.Sprintf("/v1/snapshots/%s/assets?limit=100", url.PathEscape(snap.SnapshotID))
@@ -283,7 +286,7 @@ func (c *Client) SyncToStore(s *store.Store, progress func(string)) (store.SyncM
 		RecordCount: len(records),
 		AssetCount:  len(assets),
 	}
-	if err := s.CommitSnapshot(meta, records, assets, replaceAssets); err != nil {
+	if err := s.CommitSnapshot(meta, records, assets); err != nil {
 		return store.SyncMeta{}, err
 	}
 	return s.Meta()
@@ -307,7 +310,7 @@ func (c *Client) FetchAsset(s *store.Store, assetID string, progress func(string
 	if asset == nil {
 		return AssetDownloadResult{}, fmt.Errorf("asset %s not found in local catalogue (run sync first)", assetID)
 	}
-	if asset.Downloaded && asset.LocalPath != "" {
+	if asset.Downloaded && asset.LocalPath != "" && asset.SHA256 != "" {
 		if sha, err := fileSHA256(asset.LocalPath); err == nil && strings.EqualFold(sha, asset.SHA256) {
 			return AssetDownloadResult{
 				AssetID:   assetID,
@@ -397,11 +400,20 @@ func (c *Client) FetchAsset(s *store.Store, assetID string, progress func(string
 	if err != nil {
 		return AssetDownloadResult{}, err
 	}
-	expectedHeaderSHA := strings.ToLower(resp.Header.Get("X-Content-SHA256"))
-	if !strings.EqualFold(actualSHA, asset.SHA256) || (expectedHeaderSHA != "" && !strings.EqualFold(actualSHA, expectedHeaderSHA)) {
+	expectedHeaderSHA := strings.ToLower(strings.TrimSpace(resp.Header.Get("X-Content-SHA256")))
+	if len(expectedHeaderSHA) != 64 {
 		corruptPath := partPath + ".corrupt"
 		_ = os.Rename(partPath, corruptPath)
-		return AssetDownloadResult{}, fmt.Errorf("audio_hash_mismatch: got %s want %s (quarantined to %s)", actualSHA, asset.SHA256, corruptPath)
+		return AssetDownloadResult{}, fmt.Errorf("audio_hash_missing: server omitted valid X-Content-SHA256 (quarantined to %s)", corruptPath)
+	}
+	if !strings.EqualFold(actualSHA, expectedHeaderSHA) || (asset.SHA256 != "" && !strings.EqualFold(actualSHA, asset.SHA256)) {
+		corruptPath := partPath + ".corrupt"
+		_ = os.Rename(partPath, corruptPath)
+		want := expectedHeaderSHA
+		if asset.SHA256 != "" {
+			want = asset.SHA256
+		}
+		return AssetDownloadResult{}, fmt.Errorf("audio_hash_mismatch: got %s want %s (quarantined to %s)", actualSHA, want, corruptPath)
 	}
 
 	if err := os.Rename(partPath, finalPath); err != nil {
