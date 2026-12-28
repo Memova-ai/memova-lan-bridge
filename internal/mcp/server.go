@@ -11,6 +11,7 @@ import (
 	"github.com/Memova-ai/memova-lan-bridge/internal/client"
 	"github.com/Memova-ai/memova-lan-bridge/internal/discovery"
 	"github.com/Memova-ai/memova-lan-bridge/internal/keystore"
+	"github.com/Memova-ai/memova-lan-bridge/internal/pairui"
 	"github.com/Memova-ai/memova-lan-bridge/internal/store"
 )
 
@@ -144,6 +145,18 @@ func toolDefinitions() []map[string]any {
 			},
 		},
 		{
+			"name":        "memova_lan_pair_window",
+			"description": "Open a native macOS password dialog so the user enters the 16-character iPhone pairing code locally without sending it into chat. Stores credentials in OS Keychain.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"host":        map[string]any{"type": "string", "description": "Optional phone IP/host override."},
+					"port":        map[string]any{"type": "integer", "description": "Optional phone port override."},
+					"client_name": map[string]any{"type": "string", "description": "Optional computer display name."},
+				},
+			},
+		},
+		{
 			"name":        "memova_lan_sync",
 			"description": "Pull one read-only snapshot from the paired iPhone over encrypted Wi-Fi and commit it atomically to local SQLite cache.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
@@ -242,6 +255,70 @@ func callTool(cfg Config, name string, rawArgs json.RawMessage) (any, bool) {
 			return map[string]any{"error": err.Error()}, true
 		}
 		return map[string]any{"services": svcs}, false
+
+	case "memova_lan_pair_window":
+		var args struct {
+			Host       string `json:"host"`
+			Port       int    `json:"port"`
+			ClientName string `json:"client_name"`
+		}
+		_ = json.Unmarshal(rawArgs, &args)
+		targetHost, targetPort := args.Host, args.Port
+		if targetHost == "" {
+			targetHost = cfg.Host
+		}
+		if targetPort == 0 {
+			targetPort = cfg.Port
+		}
+		deviceName := "iPhone"
+		if targetHost == "" || targetPort == 0 {
+			svcs, err := discovery.Discover(3 * time.Second)
+			if err != nil {
+				return map[string]any{"error": err.Error()}, true
+			}
+			if len(svcs) == 0 {
+				return map[string]any{"error": "no Memova iPhone found on local Wi-Fi; keep the pairing page open"}, true
+			}
+			var candidates []discovery.Endpoint
+			byAddr := map[string]discovery.Service{}
+			for _, svc := range svcs {
+				ep := discovery.Endpoint{Host: svc.Host, Port: svc.Port}
+				candidates = append(candidates, ep)
+				byAddr[fmt.Sprintf("%s:%d", svc.Host, svc.Port)] = svc
+			}
+			chosen, _ := discovery.PickReachableEndpoint(candidates, 1500*time.Millisecond)
+			targetHost, targetPort = chosen.Host, chosen.Port
+			if svc, ok := byAddr[fmt.Sprintf("%s:%d", targetHost, targetPort)]; ok && svc.DeviceName != "" {
+				deviceName = svc.DeviceName
+			}
+		}
+		code, err := pairui.PromptPairingCode(deviceName)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		clientName := args.ClientName
+		if clientName == "" {
+			if host, err := os.Hostname(); err == nil && host != "" {
+				clientName = host
+			} else {
+				clientName = "Desktop"
+			}
+		}
+		c := client.New(targetHost, targetPort, "", "")
+		cred, err := c.Pair(code, clientName)
+		if err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		if err := keystore.Save(cfg.Profile, cred); err != nil {
+			return map[string]any{"error": err.Error()}, true
+		}
+		return map[string]any{
+			"paired":      true,
+			"profile":     cfg.Profile,
+			"device_id":   cred.DeviceID,
+			"device_name": cred.DeviceName,
+			"cert_fp":     cred.CertFP,
+		}, false
 
 	case "memova_lan_sync":
 		cred, err := keystore.Load(cfg.Profile)

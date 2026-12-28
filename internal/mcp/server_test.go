@@ -47,8 +47,22 @@ func TestMCPStdioInitializeListAndSearch(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(listResp.Result.Tools) != 7 {
-		t.Fatalf("expected 7 tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 8 {
+		t.Fatalf("expected 8 tools, got %d", len(listResp.Result.Tools))
+	}
+	foundPairWindow := false
+	for _, tool := range listResp.Result.Tools {
+		if tool["name"] == "memova_lan_pair_window" {
+			foundPairWindow = true
+			schema, _ := tool["inputSchema"].(map[string]any)
+			props, _ := schema["properties"].(map[string]any)
+			if _, hasCode := props["code"]; hasCode {
+				t.Fatal("memova_lan_pair_window must never accept pairing code as a tool argument")
+			}
+		}
+	}
+	if !foundPairWindow {
+		t.Fatal("expected memova_lan_pair_window in tools/list")
 	}
 
 	if !strings.Contains(lines[2], "Launch Plan") {

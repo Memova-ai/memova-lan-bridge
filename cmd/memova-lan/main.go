@@ -14,6 +14,7 @@ import (
 	"github.com/Memova-ai/memova-lan-bridge/internal/discovery"
 	"github.com/Memova-ai/memova-lan-bridge/internal/keystore"
 	"github.com/Memova-ai/memova-lan-bridge/internal/mcp"
+	"github.com/Memova-ai/memova-lan-bridge/internal/pairui"
 	"github.com/Memova-ai/memova-lan-bridge/internal/store"
 	"golang.org/x/term"
 )
@@ -45,22 +46,41 @@ func main() {
 		fatalIf(err)
 		emitJSON(map[string]any{"services": svcs})
 
-	case "pair":
-		fs := flag.NewFlagSet("pair", flag.ExitOnError)
+	case "pair", "pair-window":
+		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 		name := fs.String("name", defaultClientName(), "Display name for this computer")
+		timeout := fs.Int("timeout", 3, "Discovery timeout in seconds")
 		_ = fs.Parse(rest)
 		targetHost, targetPort := *host, *port
+		deviceName := "iPhone"
 		if targetHost == "" || targetPort == 0 {
-			svcs, err := discovery.Discover(3 * time.Second)
+			svcs, err := discovery.Discover(time.Duration(*timeout) * time.Second)
 			fatalIf(err)
 			if len(svcs) == 0 {
 				fatal(fmt.Errorf("no Memova iPhone found on local Wi-Fi; keep the pairing page open or pass --host/--port"))
 			}
-			targetHost = svcs[0].Host
-			targetPort = svcs[0].Port
-			fmt.Fprintf(os.Stderr, "Discovered %s at %s:%d\n", svcs[0].DeviceName, targetHost, targetPort)
+			var candidates []discovery.Endpoint
+			byAddr := map[string]discovery.Service{}
+			for _, svc := range svcs {
+				ep := discovery.Endpoint{Host: svc.Host, Port: svc.Port}
+				candidates = append(candidates, ep)
+				byAddr[fmt.Sprintf("%s:%d", svc.Host, svc.Port)] = svc
+			}
+			chosen, _ := discovery.PickReachableEndpoint(candidates, 1500*time.Millisecond)
+			targetHost = chosen.Host
+			targetPort = chosen.Port
+			if svc, ok := byAddr[fmt.Sprintf("%s:%d", targetHost, targetPort)]; ok && svc.DeviceName != "" {
+				deviceName = svc.DeviceName
+			}
+			fmt.Fprintf(os.Stderr, "Discovered %s at %s:%d\n", deviceName, targetHost, targetPort)
 		}
-		code, err := readPairingCode()
+		var code string
+		var err error
+		if cmd == "pair-window" {
+			code, err = pairui.PromptPairingCode(deviceName)
+		} else {
+			code, err = readPairingCode()
+		}
 		fatalIf(err)
 		c := client.New(targetHost, targetPort, "", "")
 		cred, err := c.Pair(code, *name)
@@ -280,5 +300,5 @@ func fatal(err error) {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "Usage: memova-lan [--home dir] [--profile name] [--host ip] [--port p] <discover|pair|status|sync|search|read|assets|fetch-asset|mcp>")
+	fmt.Fprintln(os.Stderr, "Usage: memova-lan [--home dir] [--profile name] [--host ip] [--port p] <discover|pair|pair-window|status|sync|search|read|assets|fetch-asset|mcp>")
 }
