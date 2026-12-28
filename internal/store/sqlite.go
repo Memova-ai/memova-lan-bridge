@@ -330,17 +330,29 @@ func (s *Store) ReadRecord(id string) (*protocol.Record, error) {
 	return &r, nil
 }
 
-func (s *Store) ListAssets(recordingID string, limit int) ([]AssetStatus, error) {
+func (s *Store) ListAssets(recordingID, day, recordingKind string, limit int) ([]AssetStatus, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	q := `SELECT a.asset_id, a.recording_id, a.recording_kind, a.archive_day, a.part_index, a.part_count, a.filename, a.mime_type, a.size_bytes, COALESCE(NULLIF(d.sha256, ''), a.sha256), d.local_path
 	      FROM assets a
 	      LEFT JOIN downloaded_assets d ON d.asset_id = a.asset_id`
+	var where []string
 	var args []any
 	if recordingID != "" {
-		q += ` WHERE a.recording_id = ?`
+		where = append(where, `a.recording_id = ?`)
 		args = append(args, recordingID)
+	}
+	if day != "" {
+		where = append(where, `a.archive_day = ?`)
+		args = append(args, day)
+	}
+	if recordingKind != "" {
+		where = append(where, `a.recording_kind = ?`)
+		args = append(args, recordingKind)
+	}
+	if len(where) > 0 {
+		q += ` WHERE ` + strings.Join(where, ` AND `)
 	}
 	q += ` ORDER BY a.archive_day DESC, a.recording_id ASC, a.part_index ASC LIMIT ?`
 	args = append(args, limit)

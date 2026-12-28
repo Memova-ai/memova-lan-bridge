@@ -49,9 +49,17 @@ func TestStoreCommitSearchReadAndAssets(t *testing.T) {
 		t.Fatalf("unexpected read result: %+v err=%v", read, err)
 	}
 
-	listed, err := s.ListAssets("m1", 10)
+	listed, err := s.ListAssets("m1", "", "", 10)
 	if err != nil || len(listed) != 1 || listed[0].Downloaded {
 		t.Fatalf("unexpected assets list: %+v err=%v", listed, err)
+	}
+	byDayKind, err := s.ListAssets("", day, "phone_meeting", 10)
+	if err != nil || len(byDayKind) != 1 {
+		t.Fatalf("expected 1 asset for day+kind filter, got %+v err=%v", byDayKind, err)
+	}
+	emptyKind, err := s.ListAssets("", day, "hourly", 10)
+	if err != nil || len(emptyKind) != 0 {
+		t.Fatalf("expected 0 hourly assets, got %+v err=%v", emptyKind, err)
 	}
 
 	fakePath := filepath.Join(s.AssetsDir(), "m1.m4a")

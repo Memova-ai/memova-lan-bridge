@@ -1,6 +1,6 @@
 # memova-lan-bridge
 
-Single-binary Go bridge (CLI + stdio MCP) and conversational Agent Skill for reading Memova Local data directly from an iPhone over encrypted local Wi-Fi (TLS 1.3 + certificate pinning + mutual HMAC pairing).
+Single-binary Go bridge (CLI + stdio MCP), conversational Agent Skill, and on-demand local audio analysis (SenseVoice + pyannote diarization + CamPlus voiceprint matching) for Memova Local over encrypted local Wi-Fi.
 
 ## Quick Setup (Skill)
 
@@ -9,6 +9,16 @@ bash skill/scripts/setup.sh install
 ```
 
 Builds and installs `~/.memova-lan/bin/memova-lan` (`CGO_ENABLED=0`).
+
+## Local Audio Analysis (On-Demand)
+
+```sh
+bash skill/scripts/audio_setup.sh check
+bash skill/scripts/audio_setup.sh install
+~/.memova-lan/audio-venv/bin/python skill/scripts/audio_analyze.py --recording-id <id>
+```
+
+Supports multi-part hourly recordings, `--no-diarize`, optional `--voiceprint <sample.m4a|vector.json>`, and optional `--engine mlx-whisper`. Writes independent `transcript.md` + `result.json` derivatives without modifying source data.
 
 ## Commands
 
@@ -19,7 +29,7 @@ Builds and installs `~/.memova-lan/bin/memova-lan` (`CGO_ENABLED=0`).
 - `memova-lan sync` — pull a read-only snapshot atomically into local SQLite (FTS5); prunes undownloaded audio entries when downgraded to `text` scope
 - `memova-lan search <query> [--kind ...] [--day YYYY-MM-DD]` — offline search
 - `memova-lan read <record-id>` — read full cached record offline
-- `memova-lan assets [--recording-id ...]` — list audio manifest and local download state
+- `memova-lan assets [--recording-id ...] [--day YYYY-MM-DD] [--kind hourly|phone_meeting]` — list audio manifest and local download state
 - `memova-lan fetch-asset <asset-id>` — on-demand HTTP `Range` resumable download with `X-Content-SHA256` verification
 - `memova-lan mcp` — start stdio MCP Server exposing all 8 read-only tools (including `memova_lan_pair_window`)
 

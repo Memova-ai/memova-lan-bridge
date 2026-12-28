@@ -191,8 +191,10 @@ func toolDefinitions() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"recording_id": map[string]any{"type": "string"},
-					"limit":        map[string]any{"type": "integer"},
+					"recording_id":   map[string]any{"type": "string"},
+					"day":            map[string]any{"type": "string", "description": "Optional YYYY-MM-DD archive day filter."},
+					"recording_kind": map[string]any{"type": "string", "description": "Optional filter: hourly or phone_meeting."},
+					"limit":          map[string]any{"type": "integer"},
 				},
 			},
 		},
@@ -368,11 +370,13 @@ func callTool(cfg Config, name string, rawArgs json.RawMessage) (any, bool) {
 
 	case "memova_lan_list_assets":
 		var args struct {
-			RecordingID string `json:"recording_id"`
-			Limit       int    `json:"limit"`
+			RecordingID   string `json:"recording_id"`
+			Day           string `json:"day"`
+			RecordingKind string `json:"recording_kind"`
+			Limit         int    `json:"limit"`
 		}
 		_ = json.Unmarshal(rawArgs, &args)
-		assets, err := cfg.Store.ListAssets(args.RecordingID, args.Limit)
+		assets, err := cfg.Store.ListAssets(args.RecordingID, args.Day, args.RecordingKind, args.Limit)
 		if err != nil {
 			return map[string]any{"error": err.Error()}, true
 		}

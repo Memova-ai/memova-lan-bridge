@@ -174,12 +174,14 @@ func main() {
 	case "assets":
 		fs := flag.NewFlagSet("assets", flag.ExitOnError)
 		recordingID := fs.String("recording-id", "", "Filter by recording ID")
+		day := fs.String("day", "", "Filter by archive day (YYYY-MM-DD)")
+		kind := fs.String("kind", "", "Filter by recording kind (hourly or phone_meeting)")
 		limit := fs.Int("limit", 50, "Maximum results")
 		_ = fs.Parse(rest)
 		s, err := store.Open(profileDir)
 		fatalIf(err)
 		defer s.Close()
-		assets, err := s.ListAssets(*recordingID, *limit)
+		assets, err := s.ListAssets(*recordingID, *day, *kind, *limit)
 		fatalIf(err)
 		emitJSON(map[string]any{"assets": assets})
 
