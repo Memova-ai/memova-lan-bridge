@@ -32,7 +32,7 @@ func TestStoreCommitSearchReadAndAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta.RecordCount != 2 || meta.AssetCount != 1 || meta.SyncedAt == "" {
+	if meta.RecordCount != 2 || meta.AssetCount != 1 || meta.DownloadedAssetCount != 0 || meta.AudioSyncMode != "on_demand_index_only" || meta.SyncedAt == "" {
 		t.Fatalf("unexpected meta: %+v", meta)
 	}
 
@@ -63,7 +63,28 @@ func TestStoreCommitSearchReadAndAssets(t *testing.T) {
 	}
 
 	fakePath := filepath.Join(s.AssetsDir(), "m1.m4a")
-	_ = s.MarkAssetDownloaded("m1__0", fakePath, "abc")
+	if err := os.WriteFile(fakePath, []byte("audio-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkAssetDownloaded("m1__0", fakePath, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	meta, err = s.Meta()
+	if err != nil || meta.DownloadedAssetCount != 1 {
+		t.Fatalf("expected downloaded_asset_count=1, got %+v err=%v", meta, err)
+	}
+
+	removed, freed, err := s.ClearDownloadedAudio()
+	if err != nil || removed != 1 || freed != int64(len("audio-bytes")) {
+		t.Fatalf("unexpected clear-audio result: removed=%d freed=%d err=%v", removed, freed, err)
+	}
+	if _, err := os.Stat(fakePath); !os.IsNotExist(err) {
+		t.Fatalf("expected downloaded audio file removed, stat err=%v", err)
+	}
+	meta, err = s.Meta()
+	if err != nil || meta.DownloadedAssetCount != 0 || meta.AssetCount != 1 || meta.RecordCount != 2 {
+		t.Fatalf("expected index and records preserved after clear-audio, got %+v err=%v", meta, err)
+	}
 }
 
 func TestTextDowngradePrunesUndownloadedAssetsOnly(t *testing.T) {

@@ -88,7 +88,7 @@ func handle(cfg Config, req rpcRequest) rpcResponse {
 				},
 				"serverInfo": map[string]any{
 					"name":    "memova-lan",
-					"version": "0.1.0",
+					"version": "0.1.1",
 				},
 			},
 		}
@@ -146,7 +146,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "memova_lan_pair_window",
-			"description": "Open a native macOS password dialog so the user enters the 8-character iPhone pairing code locally without sending it into chat. Stores credentials in OS Keychain.",
+			"description": "Open a native macOS pairing dialog so the user enters the 8-character iPhone pairing code locally without sending it into chat. Stores credentials in OS Keychain.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -158,7 +158,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "memova_lan_sync",
-			"description": "Pull one read-only snapshot from the paired iPhone over encrypted Wi-Fi and commit it atomically to local SQLite cache.",
+			"description": "Pull one read-only snapshot from the paired iPhone over encrypted Wi-Fi and commit it atomically to local SQLite cache. Syncs text records and a lightweight audio index ONLY (0 audio bytes downloaded; downloaded_asset_count stays 0 until a specific recording is fetched on demand). NEVER bulk-download all audio files after sync.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
@@ -200,7 +200,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "memova_lan_fetch_asset",
-			"description": "Download a specific audio asset on demand with HTTP Range resume and SHA-256 verification. Reuses verified local copy offline.",
+			"description": "Download ONE specific audio asset on demand with HTTP Range resume and SHA-256 verification. Call ONLY when the user explicitly requests audio playback, export, or re-transcription for a specific recording — NEVER loop over all assets or bulk-download after pairing/sync. Reuses verified local copy offline.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"asset_id"},

@@ -26,11 +26,12 @@ Supports multi-part hourly recordings, `--no-diarize`, optional `--voiceprint <s
 - `memova-lan pair-window [--host IP --port PORT]` — open a native macOS pairing dialog to enter the 8-char code locally (plaintext, no spaces/hyphens needed; never enters chat history; stored in macOS Keychain)
 - `memova-lan pair [--host IP --port PORT]` — interactive terminal pairing fallback (hidden input)
 - `memova-lan status [--live]` — inspect local cache and optional live phone status
-- `memova-lan sync` — pull a read-only snapshot atomically into local SQLite (FTS5); prunes undownloaded audio entries when downgraded to `text` scope
+- `memova-lan sync` — pull a read-only snapshot atomically into local SQLite (FTS5): syncs **text records + lightweight audio index only** (0 audio bytes downloaded; `downloaded_asset_count` stays 0 until fetched on demand)
 - `memova-lan search <query> [--kind ...] [--day YYYY-MM-DD]` — offline search
 - `memova-lan read <record-id>` — read full cached record offline
 - `memova-lan assets [--recording-id ...] [--day YYYY-MM-DD] [--kind hourly|phone_meeting]` — list audio manifest and local download state
-- `memova-lan fetch-asset <asset-id>` — on-demand HTTP `Range` resumable download with `X-Content-SHA256` verification
+- `memova-lan fetch-asset <asset-id...>` — on-demand HTTP `Range` resumable download with `X-Content-SHA256` verification (multiple IDs share one snapshot lease)
+- `memova-lan clear-audio` — delete locally downloaded audio files and staging artifacts while keeping text records and the audio index
 - `memova-lan mcp` — start stdio MCP Server exposing all 8 read-only tools (including `memova_lan_pair_window`)
 
 ## Build

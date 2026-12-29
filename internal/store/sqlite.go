@@ -13,14 +13,16 @@ import (
 )
 
 type SyncMeta struct {
-	DeviceID    string `json:"device_id,omitempty"`
-	DeviceName  string `json:"device_name,omitempty"`
-	Scope       string `json:"scope,omitempty"`
-	SnapshotID  string `json:"snapshot_id,omitempty"`
-	SnapshotAt  string `json:"snapshot_at,omitempty"`
-	SyncedAt    string `json:"synced_at,omitempty"`
-	RecordCount int    `json:"record_count"`
-	AssetCount  int    `json:"asset_count"`
+	DeviceID             string `json:"device_id,omitempty"`
+	DeviceName           string `json:"device_name,omitempty"`
+	Scope                string `json:"scope,omitempty"`
+	SnapshotID           string `json:"snapshot_id,omitempty"`
+	SnapshotAt           string `json:"snapshot_at,omitempty"`
+	SyncedAt             string `json:"synced_at,omitempty"`
+	RecordCount          int    `json:"record_count"`
+	AssetCount           int    `json:"asset_count"`
+	DownloadedAssetCount int    `json:"downloaded_asset_count"`
+	AudioSyncMode        string `json:"audio_sync_mode,omitempty"`
 }
 
 type AssetStatus struct {
@@ -239,7 +241,65 @@ func (s *Store) Meta() (SyncMeta, error) {
 	}
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM records`).Scan(&m.RecordCount)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM assets`).Scan(&m.AssetCount)
+	if dlRows, err := s.db.Query(`SELECT local_path FROM downloaded_assets`); err == nil {
+		for dlRows.Next() {
+			var lp string
+			if err := dlRows.Scan(&lp); err == nil {
+				if _, statErr := os.Stat(lp); statErr == nil {
+					m.DownloadedAssetCount++
+				}
+			}
+		}
+		_ = dlRows.Close()
+	}
+	if m.SyncedAt != "" {
+		m.AudioSyncMode = "on_demand_index_only"
+	}
 	return m, nil
+}
+
+// ClearDownloadedAudio removes locally downloaded audio files and staging artifacts
+// while keeping all synced text records and the lightweight audio directory index intact.
+func (s *Store) ClearDownloadedAudio() (int, int64, error) {
+	removedFiles := 0
+	var freedBytes int64
+	assetsDir := filepath.Clean(s.AssetsDir())
+	stagingDir := filepath.Clean(s.StagingDir())
+
+	removeDirFiles := func(dir string) error {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			full := filepath.Join(dir, entry.Name())
+			if info, err := entry.Info(); err == nil {
+				freedBytes += info.Size()
+			}
+			if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			removedFiles++
+		}
+		return nil
+	}
+
+	if err := removeDirFiles(assetsDir); err != nil {
+		return removedFiles, freedBytes, err
+	}
+	if err := removeDirFiles(stagingDir); err != nil {
+		return removedFiles, freedBytes, err
+	}
+	if _, err := s.db.Exec(`DELETE FROM downloaded_assets`); err != nil {
+		return removedFiles, freedBytes, err
+	}
+	return removedFiles, freedBytes, nil
 }
 
 func (s *Store) Search(query, kind, day string, limit int) ([]protocol.Record, error) {

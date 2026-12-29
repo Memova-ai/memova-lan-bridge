@@ -187,7 +187,7 @@ func main() {
 
 	case "fetch-asset":
 		if len(rest) == 0 {
-			fatal(fmt.Errorf("usage: memova-lan fetch-asset <asset-id>"))
+			fatal(fmt.Errorf("usage: memova-lan fetch-asset <asset-id...>"))
 		}
 		s, err := store.Open(profileDir)
 		fatalIf(err)
@@ -195,25 +195,53 @@ func main() {
 		cred, credErr := keystore.Load(*profile)
 		if credErr != nil {
 			// Check offline cache before failing.
-			asset, gerr := s.GetAsset(rest[0])
-			if gerr == nil && asset != nil && asset.Downloaded {
-				emitJSON(client.AssetDownloadResult{
+			var cached []client.AssetDownloadResult
+			for _, id := range rest {
+				asset, gerr := s.GetAsset(id)
+				if gerr != nil || asset == nil || !asset.Downloaded {
+					fatal(credErr)
+				}
+				cached = append(cached, client.AssetDownloadResult{
 					AssetID:   asset.AssetID,
 					LocalPath: asset.LocalPath,
 					SHA256:    asset.SHA256,
 					SizeBytes: asset.SizeBytes,
 					CacheHit:  true,
 				})
-				return
 			}
-			fatal(credErr)
+			if len(cached) == 1 {
+				emitJSON(cached[0])
+			} else {
+				emitJSON(map[string]any{"assets": cached})
+			}
+			return
 		}
 		c := makeClient(*profile, *host, *port, cred)
-		res, err := c.FetchAsset(s, rest[0], func(msg string) {
+		if len(rest) == 1 {
+			res, err := c.FetchAsset(s, rest[0], func(msg string) {
+				fmt.Fprintln(os.Stderr, msg)
+			})
+			fatalIf(err)
+			emitJSON(res)
+			return
+		}
+		results, err := c.FetchAssets(s, rest, func(msg string) {
 			fmt.Fprintln(os.Stderr, msg)
 		})
 		fatalIf(err)
-		emitJSON(res)
+		emitJSON(map[string]any{"assets": results})
+
+	case "clear-audio":
+		s, err := store.Open(profileDir)
+		fatalIf(err)
+		defer s.Close()
+		removed, freed, err := s.ClearDownloadedAudio()
+		fatalIf(err)
+		emitJSON(map[string]any{
+			"cleared":       true,
+			"removed_files": removed,
+			"freed_bytes":   freed,
+		})
 
 	case "mcp":
 		s, err := store.Open(profileDir)
@@ -302,5 +330,5 @@ func fatal(err error) {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "Usage: memova-lan [--home dir] [--profile name] [--host ip] [--port p] <discover|pair|pair-window|status|sync|search|read|assets|fetch-asset|mcp>")
+	fmt.Fprintln(os.Stderr, "Usage: memova-lan [--home dir] [--profile name] [--host ip] [--port p] <discover|pair|pair-window|status|sync|search|read|assets|fetch-asset|clear-audio|mcp>")
 }

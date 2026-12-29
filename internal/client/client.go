@@ -303,34 +303,75 @@ type AssetDownloadResult struct {
 }
 
 func (c *Client) FetchAsset(s *store.Store, assetID string, progress func(string)) (AssetDownloadResult, error) {
-	asset, err := s.GetAsset(assetID)
+	results, err := c.FetchAssets(s, []string{assetID}, progress)
 	if err != nil {
 		return AssetDownloadResult{}, err
 	}
-	if asset == nil {
-		return AssetDownloadResult{}, fmt.Errorf("asset %s not found in local catalogue (run sync first)", assetID)
+	return results[0], nil
+}
+
+// FetchAssets downloads one or more specifically requested audio assets, reusing
+// already-verified local copies offline and creating at most one snapshot lease.
+func (c *Client) FetchAssets(s *store.Store, assetIDs []string, progress func(string)) ([]AssetDownloadResult, error) {
+	if len(assetIDs) == 0 {
+		return nil, errors.New("at least one asset_id is required")
 	}
-	if asset.Downloaded && asset.LocalPath != "" && asset.SHA256 != "" {
-		if sha, err := fileSHA256(asset.LocalPath); err == nil && strings.EqualFold(sha, asset.SHA256) {
-			return AssetDownloadResult{
-				AssetID:   assetID,
-				LocalPath: asset.LocalPath,
-				SHA256:    sha,
-				SizeBytes: asset.SizeBytes,
-				CacheHit:  true,
-			}, nil
+
+	results := make([]AssetDownloadResult, len(assetIDs))
+	type pendingItem struct {
+		index int
+		asset *store.AssetStatus
+	}
+	var pending []pendingItem
+
+	for i, assetID := range assetIDs {
+		asset, err := s.GetAsset(assetID)
+		if err != nil {
+			return nil, err
 		}
+		if asset == nil {
+			return nil, fmt.Errorf("asset %s not found in local catalogue (run sync first)", assetID)
+		}
+		if asset.Downloaded && asset.LocalPath != "" && asset.SHA256 != "" {
+			if sha, err := fileSHA256(asset.LocalPath); err == nil && strings.EqualFold(sha, asset.SHA256) {
+				results[i] = AssetDownloadResult{
+					AssetID:   assetID,
+					LocalPath: asset.LocalPath,
+					SHA256:    sha,
+					SizeBytes: asset.SizeBytes,
+					CacheHit:  true,
+				}
+				continue
+			}
+		}
+		pending = append(pending, pendingItem{index: i, asset: asset})
+	}
+
+	if len(pending) == 0 {
+		return results, nil
 	}
 
 	snap, err := c.PrepareSnapshot()
 	if err != nil {
-		return AssetDownloadResult{}, err
+		return nil, err
 	}
 	defer c.ReleaseLease(snap.SnapshotID, snap.LeaseID)
 	if snap.Scope != protocol.ScopeAll {
-		return AssetDownloadResult{}, &APIError{Status: 403, Code: "audio_access_denied", Message: "phone is sharing text only"}
+		return nil, &APIError{Status: 403, Code: "audio_access_denied", Message: "phone is sharing text only"}
 	}
 
+	for _, item := range pending {
+		res, err := c.downloadAssetFromSnapshot(s, snap.SnapshotID, item.asset, progress)
+		if err != nil {
+			return nil, err
+		}
+		results[item.index] = res
+	}
+	return results, nil
+}
+
+func (c *Client) downloadAssetFromSnapshot(s *store.Store, snapshotID string, asset *store.AssetStatus, progress func(string)) (AssetDownloadResult, error) {
+	assetID := asset.AssetID
 	partPath := filepath.Join(s.StagingDir(), sanitizeFilename(assetID)+".part")
 	finalPath := filepath.Join(s.AssetsDir(), sanitizeFilename(asset.Filename))
 
@@ -353,7 +394,7 @@ func (c *Client) FetchAsset(s *store.Store, assetID string, progress func(string
 		progress(fmt.Sprintf("downloading %s (%d bytes)", assetID, asset.SizeBytes))
 	}
 
-	path := fmt.Sprintf("/v1/snapshots/%s/assets/%s", url.PathEscape(snap.SnapshotID), url.PathEscape(assetID))
+	path := fmt.Sprintf("/v1/snapshots/%s/assets/%s", url.PathEscape(snapshotID), url.PathEscape(assetID))
 	resp, err := c.doAuth(http.MethodGet, path, nil, headers, 0)
 	if err != nil {
 		return AssetDownloadResult{}, err

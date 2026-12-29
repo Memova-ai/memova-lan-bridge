@@ -51,7 +51,10 @@ func TestMCPStdioInitializeListAndSearch(t *testing.T) {
 		t.Fatalf("expected 8 tools, got %d", len(listResp.Result.Tools))
 	}
 	foundPairWindow := false
+	foundSyncGuard := false
+	foundFetchGuard := false
 	for _, tool := range listResp.Result.Tools {
+		desc, _ := tool["description"].(string)
 		if tool["name"] == "memova_lan_pair_window" {
 			foundPairWindow = true
 			schema, _ := tool["inputSchema"].(map[string]any)
@@ -60,9 +63,18 @@ func TestMCPStdioInitializeListAndSearch(t *testing.T) {
 				t.Fatal("memova_lan_pair_window must never accept pairing code as a tool argument")
 			}
 		}
+		if tool["name"] == "memova_lan_sync" && strings.Contains(desc, "NEVER bulk-download") {
+			foundSyncGuard = true
+		}
+		if tool["name"] == "memova_lan_fetch_asset" && strings.Contains(desc, "NEVER loop over all assets") {
+			foundFetchGuard = true
+		}
 	}
 	if !foundPairWindow {
 		t.Fatal("expected memova_lan_pair_window in tools/list")
+	}
+	if !foundSyncGuard || !foundFetchGuard {
+		t.Fatalf("expected on-demand audio guardrails in MCP tool descriptions (sync=%v fetch=%v)", foundSyncGuard, foundFetchGuard)
 	}
 
 	if !strings.Contains(lines[2], "Launch Plan") {
