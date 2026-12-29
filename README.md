@@ -8,7 +8,7 @@ Single-binary Go bridge (CLI + stdio MCP), conversational Agent Skill, and on-de
 bash skill/scripts/setup.sh install
 ```
 
-Builds and installs `~/.memova-lan/bin/memova-lan` (`CGO_ENABLED=0`).
+Builds and installs `~/.memova-lan/bin/memova-lan` (`CGO_ENABLED=0`) from source when Go and this repository are present, or automatically downloads and SHA-256-verifies the latest prebuilt binary from GitHub Releases when Go is not installed.
 
 ## Local Audio Analysis (On-Demand)
 

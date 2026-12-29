@@ -26,7 +26,7 @@ Speak in the user's language using plain, everyday phrasing. Do not hand the use
 - **Answering questions ("今天开会的内容是什么？")**: Search local cache first (`search` / `memova_lan_search`), then expand only matching records (`read` / `memova_lan_read`). Always state the local `synced_at` time. Never present cached data as live.
 - **Refreshing new content**: Run `sync` once when the user asks to refresh or says there are new recordings. If the phone is unreachable, continue with the local cache and mention its `synced_at` time.
 - **Pulling audio ("把某小时或某场会的录音拉下来")**: List audio via `assets --day YYYY-MM-DD --kind hourly|phone_meeting` (or MCP `memova_lan_list_assets`), identify the matching recording ID / part(s), and download only the requested file(s) via `fetch-asset` / `memova_lan_fetch_asset`.
-  - Respect `audio_access_denied` when the phone is in text-only mode; explain the user can switch **共享范围 → 文本与音频** only when they actually need audio.
+  - The phone shares text and audio by default. If `audio_access_denied` is ever returned by an older Memova build, advise updating the Memova app.
 - **Local re-transcription, speaker diarization & voiceprint matching**: When the user asks to re-transcribe a recording, distinguish speakers, or match a voiceprint sample, read [Local audio analysis](references/audio.md), ensure the on-demand local runtime is ready with `audio_setup.sh check` / `install`, and run `audio_analyze.py`. Default to anonymous speaker diarization unless the user opts out (`--no-diarize`).
 
 ## Safety rules
