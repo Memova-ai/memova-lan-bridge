@@ -32,3 +32,15 @@ func TestPromptPairingCodeUsesTestEnv(t *testing.T) {
 		t.Fatalf("unexpected code: %q", code)
 	}
 }
+
+func TestBuildDialogScriptIsPlaintextAndClear(t *testing.T) {
+	script := buildDialogScript("iPhone123")
+	if strings.Contains(script, "with hidden answer") {
+		t.Fatalf("expected plaintext pairing dialog, got %q", script)
+	}
+	for _, want := range []string{"无需输入空格或横杠", "不区分大小写", "不会发送到聊天记录"} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("expected %q in dialog script, got %q", want, script)
+		}
+	}
+}

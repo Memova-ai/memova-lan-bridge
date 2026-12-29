@@ -22,10 +22,7 @@ func PromptPairingCode(deviceName string) (string, error) {
 		return "", errors.New("native pairing dialog is currently supported on macOS only; run `memova-lan pair` in a local terminal")
 	}
 
-	safeName := sanitizeDeviceName(deviceName)
-	prompt := fmt.Sprintf("请输入 %s 上显示的 8 位配对码（输入不会发送到聊天记录）：", safeName)
-	script := fmt.Sprintf(`display dialog %q default answer "" with hidden answer with title "Memova 局域网配对" buttons {"取消", "配对"} default button "配对" cancel button "取消"
-return text returned of result`, prompt)
+	script := buildDialogScript(deviceName)
 
 	cmd := exec.Command("/usr/bin/osascript", "-e", script)
 	var stdout, stderr bytes.Buffer
@@ -44,6 +41,13 @@ return text returned of result`, prompt)
 		return "", errors.New("empty pairing code")
 	}
 	return code, nil
+}
+
+func buildDialogScript(deviceName string) string {
+	safeName := sanitizeDeviceName(deviceName)
+	prompt := fmt.Sprintf("请输入 %s 上显示的 8 位配对码（无需输入空格或横杠，不区分大小写；仅本机校验，不会发送到聊天记录）：", safeName)
+	return fmt.Sprintf(`display dialog %q default answer "" with title "Memova 局域网配对" buttons {"取消", "配对"} default button "配对" cancel button "取消"
+return text returned of result`, prompt)
 }
 
 func sanitizeDeviceName(name string) string {
