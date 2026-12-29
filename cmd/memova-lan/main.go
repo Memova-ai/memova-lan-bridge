@@ -250,7 +250,7 @@ func readPairingCode() (string, error) {
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return "", fmt.Errorf("pairing requires an interactive local terminal so the pairing code never enters chat or logs")
 	}
-	fmt.Fprint(os.Stderr, "Enter 16-character pairing code from iPhone: ")
+	fmt.Fprint(os.Stderr, "Enter 8-character pairing code from iPhone: ")
 	raw, err := term.ReadPassword(int(os.Stdin.Fd()))
 	fmt.Fprintln(os.Stderr)
 	if err != nil {

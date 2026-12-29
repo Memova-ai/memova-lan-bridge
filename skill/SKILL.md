@@ -16,8 +16,8 @@ Speak in the user's language using plain, everyday phrasing. Do not hand the use
 3. If not paired yet:
    - Ask the user in plain language to:
      1. Make sure iPhone and Mac are on the **same Wi-Fi**.
-     2. Open **Memova → 设置 → 时光与记忆 → 局域网连接** and turn on **开启局域网连接** (allow **Local Network** if prompted).
-   - Once the user says it's open, call `~/.memova-lan/bin/memova-lan pair-window` (or MCP `memova_lan_pair_window`). This opens a **native macOS password dialog** where the user enters the 16-character code shown on their phone.
+     2. Open **Memova → 设置 → 时光与记忆 → MCP 连接** and turn on **允许电脑连接** (allow **Local Network** if prompted).
+   - Once the user says it's open, call `~/.memova-lan/bin/memova-lan pair-window` (or MCP `memova_lan_pair_window`). This opens a **native macOS password dialog** where the user enters the 8-character code shown on their phone.
    - **NEVER ask the user to paste the pairing code into chat, and NEVER pass it as a command argument.**
 4. Immediately after pairing succeeds, run `sync` (`memova_lan_sync`) once and summarize how many text records and audio files are now available locally.
 

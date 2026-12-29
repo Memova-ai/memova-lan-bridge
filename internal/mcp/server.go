@@ -146,7 +146,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "memova_lan_pair_window",
-			"description": "Open a native macOS password dialog so the user enters the 16-character iPhone pairing code locally without sending it into chat. Stores credentials in OS Keychain.",
+			"description": "Open a native macOS password dialog so the user enters the 8-character iPhone pairing code locally without sending it into chat. Stores credentials in OS Keychain.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

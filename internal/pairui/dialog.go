@@ -23,7 +23,7 @@ func PromptPairingCode(deviceName string) (string, error) {
 	}
 
 	safeName := sanitizeDeviceName(deviceName)
-	prompt := fmt.Sprintf("请输入 %s 上显示的 16 位配对码（输入不会发送到聊天记录）：", safeName)
+	prompt := fmt.Sprintf("请输入 %s 上显示的 8 位配对码（输入不会发送到聊天记录）：", safeName)
 	script := fmt.Sprintf(`display dialog %q default answer "" with hidden answer with title "Memova 局域网配对" buttons {"取消", "配对"} default button "配对" cancel button "取消"
 return text returned of result`, prompt)
 

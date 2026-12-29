@@ -23,7 +23,7 @@ Supports multi-part hourly recordings, `--no-diarize`, optional `--voiceprint <s
 ## Commands
 
 - `memova-lan discover` — browse `_memova-lan._tcp` on the local Wi-Fi network
-- `memova-lan pair-window [--host IP --port PORT]` — open a native macOS password dialog to enter the 16-char code locally (never enters chat history; stored in macOS Keychain)
+- `memova-lan pair-window [--host IP --port PORT]` — open a native macOS password dialog to enter the 8-char code locally (never enters chat history; stored in macOS Keychain)
 - `memova-lan pair [--host IP --port PORT]` — interactive terminal pairing fallback (hidden input)
 - `memova-lan status [--live]` — inspect local cache and optional live phone status
 - `memova-lan sync` — pull a read-only snapshot atomically into local SQLite (FTS5); prunes undownloaded audio entries when downgraded to `text` scope

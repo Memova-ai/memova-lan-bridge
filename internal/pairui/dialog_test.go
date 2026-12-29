@@ -23,12 +23,12 @@ func TestSanitizeDeviceName(t *testing.T) {
 }
 
 func TestPromptPairingCodeUsesTestEnv(t *testing.T) {
-	t.Setenv("MEMOVA_LAN_TEST_PAIRING_CODE", "  ABCD-EFGH-IJKL-2345  ")
+	t.Setenv("MEMOVA_LAN_TEST_PAIRING_CODE", "  ABCD-2345  ")
 	code, err := PromptPairingCode("iPhone")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code != "ABCD-EFGH-IJKL-2345" {
+	if code != "ABCD-2345" {
 		t.Fatalf("unexpected code: %q", code)
 	}
 }
